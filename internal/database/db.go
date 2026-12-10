@@ -1,6 +1,7 @@
 package database
 
 import (
+	"database/sql"
 	"fmt"
 	"log"
 	"os"
@@ -15,15 +16,18 @@ import (
 )
 
 func InitDB(cfg *config.Config) (*gorm.DB, error) {
-	dsn := fmt.Sprintf("host=%s user=%s password=%s dbname=%s port=%s sslmode=%s TimeZone=%s",
-		cfg.DBHost,
-		cfg.DBUser,
-		cfg.DBPassword,
-		cfg.DBName,
-		cfg.DBPort,
-		cfg.DBSslMode,
-		cfg.DBTimeZone,
-	)
+	dsn := cfg.DatabaseURL
+	if dsn == "" {
+		dsn = fmt.Sprintf("host=%s user=%s password=%s dbname=%s port=%s sslmode=%s TimeZone=%s",
+			cfg.DBHost,
+			cfg.DBUser,
+			cfg.DBPassword,
+			cfg.DBName,
+			cfg.DBPort,
+			cfg.DBSslMode,
+			cfg.DBTimeZone,
+		)
+	}
 
 	dbLogger := logger.New(
 		log.New(os.Stdout, "", 0),
@@ -51,13 +55,41 @@ func InitDB(cfg *config.Config) (*gorm.DB, error) {
 		Logger: dbLogger,
 	}
 
-	db, err := gorm.Open(postgres.Open(dsn), gormConfig)
-	if err != nil {
-		return nil, fmt.Errorf("failed to connect to database: %w", err)
+	retries := cfg.DBConnectRetries
+	if retries < 1 {
+		retries = 1
 	}
-	sqlDB, err := db.DB()
+	delay := time.Duration(cfg.DBConnectRetryDelaySec) * time.Second
+	if delay < 0 {
+		delay = 0
+	}
+
+	var db *gorm.DB
+	var sqlDB *sql.DB
+	var err error
+	for attempt := 1; attempt <= retries; attempt++ {
+		db, err = gorm.Open(postgres.Open(dsn), gormConfig)
+		if err == nil {
+			sqlDB, err = db.DB()
+		}
+		if err == nil {
+			err = sqlDB.Ping()
+		}
+		if err == nil {
+			break
+		}
+
+		if sqlDB != nil {
+			_ = sqlDB.Close()
+			sqlDB = nil
+		}
+		if attempt < retries {
+			log.Printf("Database unavailable (attempt %d/%d): %v. Retrying in %s...", attempt, retries, err, delay)
+			time.Sleep(delay)
+		}
+	}
 	if err != nil {
-		return nil, fmt.Errorf("failed to get sql.DB from gorm: %w", err)
+		return nil, fmt.Errorf("failed to connect to database after %d attempts: %w", retries, err)
 	}
 
 	sqlDB.SetMaxIdleConns(10)
@@ -72,6 +104,8 @@ func InitDB(cfg *config.Config) (*gorm.DB, error) {
 		log.Println("Running database migrations...")
 		err = db.AutoMigrate(
 			&model.User{},
+			&model.Topic{},
+			&model.UserTopic{},
 			&model.UserFollower{},
 			&model.Institution{},
 			&model.Organization{},
@@ -101,6 +135,9 @@ func InitDB(cfg *config.Config) (*gorm.DB, error) {
 			&model.HomepageHero{},
 			&model.HomepageSection{},
 			&model.HomepageTestimonial{},
+			&model.Publication{},
+			&model.PublicationCollaborator{},
+			&model.PublicationSave{},
 		)
 
 		if err != nil {
@@ -165,6 +202,20 @@ func InitDB(cfg *config.Config) (*gorm.DB, error) {
 			('Aktivitas Rumah Tangga Sebagai Pemberi Kerja', true),
 			('Aktivitas Badan Internasional & Badan Ekstra Internasional', true)
 		ON CONFLICT (name) DO NOTHING`,
+		`DO $$ BEGIN
+			IF to_regclass('public.topics') IS NOT NULL THEN
+				INSERT INTO topics (name, slug, status) VALUES
+					('Pendidikan', 'pendidikan', 'approved'),
+					('Teknologi', 'teknologi', 'approved'),
+					('Kesehatan', 'kesehatan', 'approved'),
+					('Lingkungan', 'lingkungan', 'approved'),
+					('Pertanian', 'pertanian', 'approved'),
+					('Kebijakan Publik', 'kebijakan-publik', 'approved'),
+					('Ekonomi dan Bisnis', 'ekonomi-dan-bisnis', 'approved'),
+					('Sosial dan Masyarakat', 'sosial-dan-masyarakat', 'approved')
+				ON CONFLICT (name) DO NOTHING;
+			END IF;
+		END $$`,
 		`DROP INDEX IF EXISTS idx_knowledge_field_name`,
 		`UPDATE knowledge_fields SET name = trim(regexp_replace(regexp_replace(name, '^[[:space:]]*[(]?[0-9]+[.)][[:space:]]*', ''), '[[:space:]]+[0-9]+$', '')) WHERE name ~ '^[[:space:]]*[(]?[0-9]+[.)]' OR name ~ '[[:space:]]+[0-9]+$'`,
 		`DELETE FROM knowledge_fields a USING knowledge_fields b WHERE a.id > b.id AND a.name = b.name`,
@@ -173,12 +224,15 @@ func InitDB(cfg *config.Config) (*gorm.DB, error) {
 		`ALTER TABLE users ADD COLUMN IF NOT EXISTS security_answer_hash VARCHAR(255) NOT NULL DEFAULT ''`,
 		`ALTER TABLE users ADD COLUMN IF NOT EXISTS email_verification_code_hash VARCHAR(64) NOT NULL DEFAULT ''`,
 		`ALTER TABLE users ADD COLUMN IF NOT EXISTS email_verification_expires_at TIMESTAMPTZ`,
+		`ALTER TABLE users ADD COLUMN IF NOT EXISTS password_reset_token_hash VARCHAR(64) NOT NULL DEFAULT ''`,
+		`ALTER TABLE users ADD COLUMN IF NOT EXISTS password_reset_token_expires_at TIMESTAMPTZ`,
 		`ALTER TABLE messages ADD COLUMN IF NOT EXISTS attachment_path TEXT`,
 		`ALTER TABLE messages ADD COLUMN IF NOT EXISTS attachment_name VARCHAR(255)`,
 		`ALTER TABLE messages ADD COLUMN IF NOT EXISTS attachment_mime_type VARCHAR(100)`,
 		`ALTER TABLE messages ADD COLUMN IF NOT EXISTS attachment_size BIGINT DEFAULT 0`,
 		`ALTER TABLE messages ADD COLUMN IF NOT EXISTS attachment_type VARCHAR(20)`,
 		`ALTER TABLE group_messages ADD COLUMN IF NOT EXISTS attachment_path TEXT`,
+		`ALTER TABLE group_messages ADD COLUMN IF NOT EXISTS client_message_id VARCHAR(120)`,
 		`ALTER TABLE group_messages ADD COLUMN IF NOT EXISTS attachment_name VARCHAR(255)`,
 		`ALTER TABLE group_messages ADD COLUMN IF NOT EXISTS attachment_mime_type VARCHAR(100)`,
 		`ALTER TABLE group_messages ADD COLUMN IF NOT EXISTS attachment_size BIGINT DEFAULT 0`,
@@ -191,6 +245,14 @@ func InitDB(cfg *config.Config) (*gorm.DB, error) {
 	}
 	_ = db.Exec("ALTER TABLE discussions ADD COLUMN IF NOT EXISTS replies_count BIGINT DEFAULT 0 NOT NULL").Error
 	_ = db.Exec("ALTER TABLE discussions ADD COLUMN IF NOT EXISTS upvote_count BIGINT DEFAULT 0 NOT NULL").Error
+	_ = db.Exec("ALTER TABLE discussions ADD COLUMN IF NOT EXISTS visibility VARCHAR(20) NOT NULL DEFAULT 'open'").Error
+	_ = db.Exec("ALTER TABLE projects ADD COLUMN IF NOT EXISTS visibility VARCHAR(20) NOT NULL DEFAULT 'open'").Error
+	_ = db.Exec("ALTER TABLE projects ADD COLUMN IF NOT EXISTS cover_url TEXT NOT NULL DEFAULT ''").Error
+	_ = db.Exec("ALTER TABLE projects ADD COLUMN IF NOT EXISTS background TEXT NOT NULL DEFAULT ''").Error
+	_ = db.Exec("ALTER TABLE projects ADD COLUMN IF NOT EXISTS objective TEXT NOT NULL DEFAULT ''").Error
+	_ = db.Exec("ALTER TABLE projects ADD COLUMN IF NOT EXISTS expected_output TEXT NOT NULL DEFAULT ''").Error
+	_ = db.Exec("ALTER TABLE project_members ADD COLUMN IF NOT EXISTS contribution TEXT NOT NULL DEFAULT ''").Error
+	_ = db.Exec("ALTER TABLE group_chats ADD COLUMN IF NOT EXISTS description TEXT NOT NULL DEFAULT ''").Error
 	_ = db.Exec("CREATE EXTENSION IF NOT EXISTS pg_trgm").Error
 	_ = db.Exec("DELETE FROM refresh_tokens WHERE expires_at <= NOW()").Error
 	_ = db.Exec("CREATE INDEX IF NOT EXISTS idx_refresh_tokens_expires_at ON refresh_tokens (expires_at)").Error

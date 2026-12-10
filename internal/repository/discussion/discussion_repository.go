@@ -2,6 +2,7 @@ package discussionrepository
 
 import (
 	"errors"
+	"strings"
 
 	"nalakarsa/internal/model"
 
@@ -12,7 +13,7 @@ import (
 type DiscussionRepository interface {
 	Create(disc *model.Discussion) error
 	GetByID(id uuid.UUID) (*model.Discussion, error)
-	List(search, category, role, sort string, page, limit int) ([]model.Discussion, int64, error)
+	List(search, category, role, sort string, page, limit int, ownerID *uuid.UUID) ([]model.Discussion, int64, error)
 	Update(disc *model.Discussion) error
 	Delete(id uuid.UUID) error
 	CreateReply(reply *model.DiscussionReply) error
@@ -55,7 +56,7 @@ func (r *pgDiscussionRepository) GetByID(id uuid.UUID) (*model.Discussion, error
 	return &disc, nil
 }
 
-func (r *pgDiscussionRepository) List(search, category, role, sort string, page, limit int) ([]model.Discussion, int64, error) {
+func (r *pgDiscussionRepository) List(search, category, role, sort string, page, limit int, ownerID *uuid.UUID) ([]model.Discussion, int64, error) {
 	var discussions []model.Discussion
 	var total int64
 
@@ -63,6 +64,9 @@ func (r *pgDiscussionRepository) List(search, category, role, sort string, page,
 
 	if category != "" {
 		query = query.Where("discussions.category = ?", category)
+	}
+	if ownerID != nil {
+		query = query.Where("discussions.user_id = ?", *ownerID)
 	}
 
 	if role != "" {
@@ -77,10 +81,7 @@ func (r *pgDiscussionRepository) List(search, category, role, sort string, page,
 	if err := query.Count(&total).Error; err != nil {
 		return nil, 0, err
 	}
-	order := "discussions.created_at desc"
-	if sort == "oldest" {
-		order = "discussions.created_at asc"
-	}
+	order := discussionOrder(sort) + ", discussions.created_at desc"
 	offset := (page - 1) * limit
 	err := query.Limit(limit).Offset(offset).Order(order).Find(&discussions).Error
 	if err != nil {
@@ -88,6 +89,17 @@ func (r *pgDiscussionRepository) List(search, category, role, sort string, page,
 	}
 
 	return discussions, total, nil
+}
+
+func discussionOrder(sort string) string {
+	switch strings.ToLower(strings.TrimSpace(sort)) {
+	case "oldest":
+		return "discussions.created_at asc"
+	case "popular":
+		return "discussions.upvote_count desc"
+	default:
+		return "discussions.created_at desc"
+	}
 }
 
 func (r *pgDiscussionRepository) Update(disc *model.Discussion) error {

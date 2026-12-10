@@ -1,6 +1,7 @@
 package authhandler
 
 import (
+	"errors"
 	"log"
 	"net/http"
 	"strings"
@@ -33,7 +34,9 @@ func (h *AuthHandler) Register(c *gin.Context) {
 		return
 	}
 
-	utils.JSONResponse(c, http.StatusCreated, "Registration successful", res, nil)
+	// Keep the existing registration flow and internal session creation, but do
+	// not expose access or refresh tokens in the registration response.
+	utils.JSONResponse(c, http.StatusCreated, "Registration successful", dto.RegisterResponse{User: res.User}, nil)
 }
 
 func (h *AuthHandler) Login(c *gin.Context) {
@@ -46,6 +49,10 @@ func (h *AuthHandler) Login(c *gin.Context) {
 	res, err := h.authService.Login(req, h.buildRequestContext(c))
 	if err != nil {
 		utils.ErrorJSONResponseWithMessage(c, http.StatusUnauthorized, err.Error())
+		return
+	}
+	if !res.User.EmailVerified {
+		utils.ErrorJSONResponse(c, http.StatusForbidden, "EMAIL_NOT_VERIFIED", "email not verified", map[string]string{"email": req.Email})
 		return
 	}
 
@@ -109,10 +116,14 @@ func (h *AuthHandler) ForgotPassword(c *gin.Context) {
 
 	_, err := h.authService.RequestPasswordReset(req)
 	if err != nil {
+		if errors.Is(err, authservice.ErrPasswordResetInvalid) {
+			utils.JSONResponse(c, http.StatusOK, "If the information is valid, a password reset link has been sent to your email", nil, nil)
+			return
+		}
 		utils.ErrorJSONResponseWithMessage(c, http.StatusInternalServerError, err.Error())
 		return
 	}
-	utils.JSONResponse(c, http.StatusOK, "Jika data valid, link reset password telah dikirim ke email Anda", nil, nil)
+	utils.JSONResponse(c, http.StatusOK, "If the information is valid, a password reset link has been sent to your email", nil, nil)
 }
 
 func (h *AuthHandler) ResetPassword(c *gin.Context) {
@@ -139,7 +150,7 @@ func (h *AuthHandler) VerifyEmail(c *gin.Context) {
 		utils.ErrorJSONResponseWithMessage(c, http.StatusBadRequest, err.Error())
 		return
 	}
-	utils.JSONResponse(c, http.StatusOK, "Email berhasil diverifikasi", nil, nil)
+	utils.JSONResponse(c, http.StatusOK, "Email verified successfully", nil, nil)
 }
 
 func (h *AuthHandler) ResendVerificationEmail(c *gin.Context) {
@@ -152,5 +163,5 @@ func (h *AuthHandler) ResendVerificationEmail(c *gin.Context) {
 		utils.ErrorJSONResponseWithMessage(c, http.StatusInternalServerError, err.Error())
 		return
 	}
-	utils.JSONResponse(c, http.StatusOK, "Jika email belum terverifikasi, kode verifikasi telah dikirim", nil, nil)
+	utils.JSONResponse(c, http.StatusOK, "If the email is not verified, a verification code has been sent", nil, nil)
 }
