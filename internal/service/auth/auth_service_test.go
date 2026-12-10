@@ -8,6 +8,7 @@ import (
 	"nalakarsa/internal/config"
 	"nalakarsa/internal/dto"
 	"nalakarsa/internal/model"
+	"nalakarsa/internal/utils"
 
 	"github.com/google/uuid"
 )
@@ -72,6 +73,28 @@ func (m *mockUserRepository) MarkEmailVerified(userID uuid.UUID) error {
 		}
 	}
 	return errors.New("user not found")
+}
+
+func (m *mockUserRepository) SetPasswordResetToken(userID uuid.UUID, tokenHash string, expiresAt time.Time) error {
+	for _, u := range m.users {
+		if u.ID == userID {
+			u.PasswordResetTokenHash = tokenHash
+			u.PasswordResetTokenExpiresAt = &expiresAt
+			return nil
+		}
+	}
+	return errors.New("user not found")
+}
+
+func (m *mockUserRepository) ConsumePasswordResetToken(userID uuid.UUID, tokenHash string) error {
+	for _, u := range m.users {
+		if u.ID == userID && u.PasswordResetTokenHash == tokenHash && u.PasswordResetTokenExpiresAt != nil && u.PasswordResetTokenExpiresAt.After(time.Now()) {
+			u.PasswordResetTokenHash = ""
+			u.PasswordResetTokenExpiresAt = nil
+			return nil
+		}
+	}
+	return errors.New("invalid or expired password reset token")
 }
 
 func (m *mockUserRepository) GetByIDOrIdentifier(identifier string) (*model.User, error) {
@@ -209,6 +232,10 @@ func (m *mockUserRepository) ToggleFollow(followerID, followingID uuid.UUID) (bo
 	return true, nil
 }
 
+func (m *mockUserRepository) Follow(followerID, followingID uuid.UUID) error { return nil }
+
+func (m *mockUserRepository) Unfollow(followerID, followingID uuid.UUID) error { return nil }
+
 func (m *mockUserRepository) IsFollowing(followerID, followingID uuid.UUID) (bool, error) {
 	return false, nil
 }
@@ -240,15 +267,17 @@ func TestRegisterAndLogin(t *testing.T) {
 
 	authServ := NewAuthService(mockRepo, cfg)
 	regReq := dto.RegisterRequest{
-		Email:       "test@nalakarsa.id",
-		Password:    "Password123!",
-		Role:        "profesional",
-		FirstName:   "Test",
-		LastName:    "User",
-		FullName:    "Test User",
-		Affiliation: "Nalakarsa Lab",
-		Location:    "Indonesia",
-		Expertise:   "Software",
+		Email:            "test@nalakarsa.id",
+		Password:         "Password123!",
+		Role:             "profesional",
+		FirstName:        "Test",
+		LastName:         "User",
+		FullName:         "Test User",
+		Affiliation:      "Nalakarsa Lab",
+		Location:         "Indonesia",
+		Expertise:        "Software",
+		SecurityQuestion: "favorite_animal",
+		SecurityAnswer:   "kucing",
 	}
 
 	regRes, err := authServ.Register(regReq, nil)
@@ -292,5 +321,64 @@ func TestRegisterAndLogin(t *testing.T) {
 	_, err = authServ.Login(invalidLoginReq, nil)
 	if err == nil {
 		t.Errorf("Expected login with wrong password to fail, but it succeeded")
+	}
+}
+
+func TestRegisterValidatesRoleSpecificField(t *testing.T) {
+	tests := []struct {
+		name      string
+		role      string
+		industry  string
+		expertise string
+		wantErr   bool
+	}{
+		{name: "praktisi requires industry", role: "praktisi", expertise: "", wantErr: true},
+		{name: "praktisi accepts industry", role: "praktisi", industry: "Manufaktur", expertise: "", wantErr: false},
+		{name: "akademisi requires expertise", role: "akademisi", industry: "", expertise: "", wantErr: true},
+		{name: "profesional requires expertise", role: "profesional", industry: "", expertise: "Software", wantErr: false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			mockRepo := newMockUserRepository()
+			cfg := &config.Config{JWTSecret: "test_secret", JWTRefreshSecret: "test_refresh_secret", JWTAccessExpiration: 60, JWTRefreshExpiration: 3600}
+			authServ := NewAuthService(mockRepo, cfg)
+			_, err := authServ.Register(dto.RegisterRequest{
+				Email: "role-" + tt.role + "-" + tt.name + "@nalakarsa.id", Password: "Password123!", Role: tt.role,
+				FirstName: "Test", LastName: "User", FullName: "Test User", Affiliation: "Nalakarsa", Location: "Indonesia",
+				Expertise: tt.expertise, Industry: tt.industry, SecurityQuestion: "favorite_animal", SecurityAnswer: "kucing",
+			}, nil)
+			if tt.wantErr && err == nil {
+				t.Fatal("expected role-specific validation error")
+			}
+			if !tt.wantErr && err != nil {
+				t.Fatalf("expected registration to succeed, got %v", err)
+			}
+		})
+	}
+}
+
+func TestPasswordResetTokenCanOnlyBeUsedOnce(t *testing.T) {
+	mockRepo := newMockUserRepository()
+	answerHash, err := utils.HashPassword(normalizeSecurityAnswer("kucing"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	user := &model.User{Email: "reset@nalakarsa.id", PasswordHash: "old", SecurityQuestion: "favorite_animal", SecurityAnswerHash: answerHash, Role: "profesional", Status: "active", FirstName: "Reset", LastName: "User", FullName: "Reset User", Affiliation: "Nalakarsa", Location: "Indonesia", Expertise: "Software"}
+	if err := mockRepo.Create(user); err != nil {
+		t.Fatal(err)
+	}
+	cfg := &config.Config{JWTSecret: "test_secret", JWTRefreshSecret: "test_refresh_secret", JWTAccessExpiration: 60, JWTRefreshExpiration: 3600}
+	authServ := NewAuthService(mockRepo, cfg)
+	authServ.(*authService).email = nil
+	tokenValue, err := authServ.RequestPasswordReset(dto.ForgotPasswordRequest{Email: user.Email, SecurityQuestion: "favorite_animal", SecurityAnswer: "kucing"})
+	if err != nil {
+		t.Fatalf("request reset: %v", err)
+	}
+	if err := authServ.ResetPassword(dto.ResetPasswordRequest{Token: tokenValue, NewPassword: "NewPassword123!"}); err != nil {
+		t.Fatalf("first reset: %v", err)
+	}
+	if err := authServ.ResetPassword(dto.ResetPasswordRequest{Token: tokenValue, NewPassword: "AnotherPassword123!"}); err == nil {
+		t.Fatal("expected reset token reuse to fail")
 	}
 }

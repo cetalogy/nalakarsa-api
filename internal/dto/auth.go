@@ -14,8 +14,9 @@ type RegisterRequest struct {
 	SuffixTitle      string  `json:"suffixTitle"`
 	Affiliation      string  `json:"affiliation" binding:"required"`
 	Location         string  `json:"location" binding:"required"`
-	Expertise        string  `json:"expertise" binding:"required"`
+	Expertise        string  `json:"expertise"`
 	Industry         string  `json:"industry"`
+	Mission          string  `json:"mission"`
 	Bio              string  `json:"bio" binding:"max=500"`
 	AvatarURL        string  `json:"avatar_url"`
 }
@@ -31,6 +32,13 @@ type AuthData struct {
 	RefreshToken string       `json:"refresh_token"`
 	ExpiresIn    int          `json:"expires_in"`
 	User         UserResponse `json:"user"`
+}
+
+// RegisterResponse intentionally excludes access and refresh tokens from the
+// HTTP registration response. The existing service flow still creates them
+// internally for compatibility with the current authentication lifecycle.
+type RegisterResponse struct {
+	User UserResponse `json:"user"`
 }
 
 type AuthRequestContext struct {

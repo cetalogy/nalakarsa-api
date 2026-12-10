@@ -2,6 +2,7 @@ package userrepository
 
 import (
 	"errors"
+	"net/url"
 	"strings"
 	"time"
 
@@ -9,6 +10,7 @@ import (
 
 	"github.com/google/uuid"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 type UserRepository interface {
@@ -17,6 +19,8 @@ type UserRepository interface {
 	GetByID(id uuid.UUID) (*model.User, error)
 	SetEmailVerification(userID uuid.UUID, codeHash string, expiresAt time.Time) error
 	MarkEmailVerified(userID uuid.UUID) error
+	SetPasswordResetToken(userID uuid.UUID, tokenHash string, expiresAt time.Time) error
+	ConsumePasswordResetToken(userID uuid.UUID, tokenHash string) error
 	UpdateProfile(u *model.User) error
 	UpdateAvatar(userID uuid.UUID, avatarURL string) error
 	IncrementViewCount(userID uuid.UUID) error
@@ -29,6 +33,8 @@ type UserRepository interface {
 	DeleteOldestRefreshTokensByUser(userID uuid.UUID, keepLatest int) error
 	CountDiscussions(userID uuid.UUID) (int64, error)
 	ToggleFollow(followerID, followingID uuid.UUID) (bool, error)
+	Follow(followerID, followingID uuid.UUID) error
+	Unfollow(followerID, followingID uuid.UUID) error
 	IsFollowing(followerID, followingID uuid.UUID) (bool, error)
 	GetFollowers(userID uuid.UUID, page, limit int) ([]model.User, int64, error)
 	GetFollowing(userID uuid.UUID, page, limit int) ([]model.User, int64, error)
@@ -96,10 +102,33 @@ func (r *pgUserRepository) MarkEmailVerified(userID uuid.UUID) error {
 	}).Error
 }
 
+func (r *pgUserRepository) SetPasswordResetToken(userID uuid.UUID, tokenHash string, expiresAt time.Time) error {
+	return r.db.Model(&model.User{}).Where("id = ?", userID).Updates(map[string]interface{}{
+		"password_reset_token_hash":       tokenHash,
+		"password_reset_token_expires_at": expiresAt,
+	}).Error
+}
+
+func (r *pgUserRepository) ConsumePasswordResetToken(userID uuid.UUID, tokenHash string) error {
+	result := r.db.Model(&model.User{}).
+		Where("id = ? AND password_reset_token_hash = ? AND password_reset_token_expires_at > ?", userID, tokenHash, time.Now()).
+		Updates(map[string]interface{}{"password_reset_token_hash": "", "password_reset_token_expires_at": nil})
+	if result.Error != nil {
+		return result.Error
+	}
+	if result.RowsAffected == 0 {
+		return errors.New("invalid or expired password reset token")
+	}
+	return nil
+}
+
 func (r *pgUserRepository) GetByIDOrIdentifier(identifier string) (*model.User, error) {
 	trimmed := strings.TrimSpace(identifier)
 	if trimmed == "" {
 		return nil, nil
+	}
+	if decoded, err := url.PathUnescape(trimmed); err == nil {
+		trimmed = strings.TrimSpace(decoded)
 	}
 
 	trimmedClean := strings.TrimPrefix(trimmed, "user_")
@@ -111,6 +140,14 @@ func (r *pgUserRepository) GetByIDOrIdentifier(identifier string) (*model.User, 
 	}
 	var u model.User
 	err := r.db.Where("LOWER(TRIM(full_name)) = LOWER(TRIM(?))", trimmedClean).First(&u).Error
+	if err == nil {
+		return &u, nil
+	}
+
+	// FE may use the formatted display name, including prefix and suffix title,
+	// while the database stores those values in separate columns.
+	displayName := "LOWER(TRIM(CONCAT_WS(' ', NULLIF(TRIM(prefix_title), ''), TRIM(full_name)) || CASE WHEN TRIM(suffix_title) <> '' THEN ', ' || TRIM(suffix_title) ELSE '' END))"
+	err = r.db.Where(displayName+" = LOWER(TRIM(?))", trimmedClean).First(&u).Error
 	if err == nil {
 		return &u, nil
 	}
@@ -131,7 +168,7 @@ func (r *pgUserRepository) UpdateProfile(u *model.User) error {
 		"first_name": u.FirstName, "middle_name": u.MiddleName, "last_name": u.LastName,
 		"full_name": u.FullName, "prefix_title": u.PrefixTitle, "suffix_title": u.SuffixTitle,
 		"affiliation": u.Affiliation, "location": u.Location, "expertise": u.Expertise,
-		"industry": u.Industry, "bio": u.Bio, "avatar_url": u.AvatarURL,
+		"industry": u.Industry, "mission": u.Mission, "bio": u.Bio, "avatar_url": u.AvatarURL,
 	}
 	if u.PasswordHash != "" {
 		updates["password_hash"] = u.PasswordHash
@@ -266,6 +303,17 @@ func (r *pgUserRepository) ToggleFollow(followerID, followingID uuid.UUID) (bool
 		return false, deleteErr
 	}
 	return false, nil
+}
+
+func (r *pgUserRepository) Follow(followerID, followingID uuid.UUID) error {
+	return r.db.Clauses(clause.OnConflict{DoNothing: true}).Create(&model.UserFollower{
+		FollowerID:  followerID,
+		FollowingID: followingID,
+	}).Error
+}
+
+func (r *pgUserRepository) Unfollow(followerID, followingID uuid.UUID) error {
+	return r.db.Where("follower_id = ? AND following_id = ?", followerID, followingID).Delete(&model.UserFollower{}).Error
 }
 
 func (r *pgUserRepository) IsFollowing(followerID, followingID uuid.UUID) (bool, error) {

@@ -7,6 +7,7 @@ import (
 
 	"nalakarsa/internal/config"
 	"nalakarsa/internal/database"
+	assethandler "nalakarsa/internal/handler/asset"
 	authhandler "nalakarsa/internal/handler/auth"
 	connectionhandler "nalakarsa/internal/handler/connection"
 	conversationhandler "nalakarsa/internal/handler/conversation"
@@ -21,7 +22,9 @@ import (
 	notificationhandler "nalakarsa/internal/handler/notification"
 	organizationhandler "nalakarsa/internal/handler/organization"
 	projecthandler "nalakarsa/internal/handler/project"
+	publicationhandler "nalakarsa/internal/handler/publication"
 	skillhandler "nalakarsa/internal/handler/skill"
+	topichandler "nalakarsa/internal/handler/topic"
 	userhandler "nalakarsa/internal/handler/user"
 	"nalakarsa/internal/middleware"
 	connectionrepository "nalakarsa/internal/repository/connection"
@@ -36,7 +39,9 @@ import (
 	notificationrepository "nalakarsa/internal/repository/notification"
 	organizationrepository "nalakarsa/internal/repository/organization"
 	projectrepository "nalakarsa/internal/repository/project"
+	publicationrepository "nalakarsa/internal/repository/publication"
 	skillrepository "nalakarsa/internal/repository/skill"
+	topicrepository "nalakarsa/internal/repository/topic"
 	userrepository "nalakarsa/internal/repository/user"
 	authservice "nalakarsa/internal/service/auth"
 	connectionservice "nalakarsa/internal/service/connection"
@@ -52,11 +57,14 @@ import (
 	notificationservice "nalakarsa/internal/service/notification"
 	organizationservice "nalakarsa/internal/service/organization"
 	projectservice "nalakarsa/internal/service/project"
+	publicationservice "nalakarsa/internal/service/publication"
 	skillservice "nalakarsa/internal/service/skill"
+	topicservice "nalakarsa/internal/service/topic"
 	userservice "nalakarsa/internal/service/user"
 	"nalakarsa/internal/utils"
 
 	"nalakarsa/internal/routes"
+	assetroutes "nalakarsa/internal/routes/asset"
 	authroutes "nalakarsa/internal/routes/auth"
 	connectionroutes "nalakarsa/internal/routes/connection"
 	conversationroutes "nalakarsa/internal/routes/conversation"
@@ -71,7 +79,9 @@ import (
 	notificationroutes "nalakarsa/internal/routes/notification"
 	organizationroutes "nalakarsa/internal/routes/organization"
 	projectroutes "nalakarsa/internal/routes/project"
+	publicationroutes "nalakarsa/internal/routes/publication"
 	skillroutes "nalakarsa/internal/routes/skill"
+	topicroutes "nalakarsa/internal/routes/topic"
 	userroutes "nalakarsa/internal/routes/user"
 	"nalakarsa/seed"
 
@@ -80,6 +90,7 @@ import (
 
 func main() {
 	seedFlag := flag.Bool("seed", false, "run database seeder and exit")
+	seedDiscussionFlag := flag.Bool("seed-discussions", false, "append discussion demo data without deleting existing data")
 	flag.Parse()
 
 	log.Println("Starting Nalakarsa Backend API Server...")
@@ -103,6 +114,13 @@ func main() {
 		log.Println("Database seeding completed. Exiting application...")
 		return
 	}
+	if *seedDiscussionFlag {
+		if err := seed.SeedDiscussionData(db); err != nil {
+			log.Fatalf("Critical Error: Discussion seed failed: %v", err)
+		}
+		log.Println("Discussion data seeding completed. Existing data was preserved. Exiting application...")
+		return
+	}
 	database.StartRefreshTokenCleanup(db)
 	userRepo := userrepository.NewUserRepository(db)
 	discRepo := discussionrepository.NewDiscussionRepository(db)
@@ -110,6 +128,8 @@ func main() {
 	skillRepo := skillrepository.NewSkillRepository(db)
 	connRepo := connectionrepository.NewConnectionRepository(db)
 	projRepo := projectrepository.NewProjectRepository(db)
+	publicationRepo := publicationrepository.NewPublicationRepository(db)
+	topicRepo := topicrepository.NewTopicRepository(db)
 	convRepo := conversationrepository.NewConversationRepository(db)
 	notifRepo := notificationrepository.NewNotificationRepository(db)
 	homeRepo := homerepository.NewHomepageRepository(db)
@@ -119,13 +139,15 @@ func main() {
 	industryRepo := industryrepository.NewIndustryRepository(db)
 	knowledgeRepo := knowledgerepository.NewKnowledgeRepository(db)
 	authService := authservice.NewAuthService(userRepo, cfg)
-	userService := userservice.NewUserService(userRepo, connRepo, projRepo, notifRepo)
-	discService := discussionservice.NewDiscussionService(discRepo, userRepo)
+	userService := userservice.NewUserService(userRepo, connRepo, projRepo, notifRepo, cfg)
+	discService := discussionservice.NewDiscussionService(discRepo, userRepo, cfg)
 	expertiseService := expertiseservice.NewExpertiseService(expertiseRepo)
 	skillService := skillservice.NewSkillService(skillRepo)
 	connService := connectionservice.NewConnectionService(connRepo, userRepo)
 	projService := projectservice.NewProjectService(projRepo, userRepo, discRepo, notifRepo)
-	convService := conversationservice.NewConversationService(convRepo, userRepo, cfg)
+	publicationService := publicationservice.NewPublicationService(publicationRepo)
+	topicService := topicservice.NewTopicService(topicRepo)
+	convService := conversationservice.NewConversationService(convRepo, userRepo, notifRepo, cfg)
 	notifService := notificationservice.NewNotificationService(notifRepo)
 	dashService := dashboardservice.NewDashboardService(projRepo, connRepo, convRepo, notifRepo)
 	homeService := homepageService.NewHomepageService(homeRepo)
@@ -135,12 +157,15 @@ func main() {
 	industryService := industryservice.NewIndustryService(industryRepo)
 	knowledgeService := knowledgeservice.NewKnowledgeService(knowledgeRepo)
 	authHandler := authhandler.NewAuthHandler(authService)
+	assetHandler := assethandler.NewAssetHandler(cfg, userRepo)
 	userHandler := userhandler.NewUserHandler(userService, cfg)
 	discHandler := discussionhandler.NewDiscussionHandler(discService)
 	expertiseHandler := expertisehandler.NewExpertiseHandler(expertiseService)
 	skillHandler := skillhandler.NewSkillHandler(skillService)
 	connHandler := connectionhandler.NewConnectionHandler(connService)
 	projHandler := projecthandler.NewProjectHandler(projService)
+	publicationHandler := publicationhandler.NewPublicationHandler(publicationService)
+	topicHandler := topichandler.NewTopicHandler(topicService)
 	convHandler := conversationhandler.NewConversationHandler(convService)
 	notifHandler := notificationhandler.NewNotificationHandler(notifService)
 	dashHandler := dashboardhandler.NewDashboardHandler(dashService)
@@ -156,12 +181,15 @@ func main() {
 	protected.Use(middleware.AuthMiddleware(cfg))
 
 	authroutes.RegisterRoutes(v1, protected, authHandler)
+	assetroutes.RegisterRoutes(protected, assetHandler)
 	userroutes.RegisterRoutes(v1, protected, userHandler, connHandler.GetSuggestions)
-	discussionroutes.RegisterRoutes(v1, protected, discHandler)
+	discussionroutes.RegisterRoutes(v1, protected, discHandler, cfg)
 	expertiseroutes.RegisterRoutes(v1, expertiseHandler)
 	skillroutes.RegisterRoutes(v1, protected, skillHandler)
 	connectionroutes.RegisterRoutes(protected, connHandler)
 	projectroutes.RegisterRoutes(v1, protected, projHandler)
+	publicationroutes.RegisterRoutes(protected, publicationHandler)
+	topicroutes.RegisterRoutes(v1, protected, topicHandler)
 	institutionroutes.RegisterRoutes(v1, institutionHandler)
 	organizationroutes.RegisterRoutes(v1, organizationHandler)
 	locationroutes.RegisterRoutes(v1, locationHandler)

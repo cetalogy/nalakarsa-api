@@ -2,12 +2,15 @@ package discussionservice
 
 import (
 	"errors"
+	"net/url"
 	"strings"
 
+	"nalakarsa/internal/config"
 	"nalakarsa/internal/dto"
 	"nalakarsa/internal/model"
 	discussionrepository "nalakarsa/internal/repository/discussion"
 	userrepository "nalakarsa/internal/repository/user"
+	"nalakarsa/internal/utils"
 
 	"github.com/google/uuid"
 )
@@ -15,7 +18,7 @@ import (
 type DiscussionService interface {
 	Create(userID uuid.UUID, req dto.CreateDiscussionRequest) (uuid.UUID, error)
 	GetByID(id uuid.UUID, currentUserID *uuid.UUID) (*dto.DiscussionDetailResponse, error)
-	List(search, category, role, sort string, page, limit int, currentUserID *uuid.UUID) ([]dto.DiscussionResponse, int64, error)
+	List(search, category, role, sort string, page, limit int, currentUserID *uuid.UUID, ownerID *uuid.UUID) ([]dto.DiscussionResponse, int64, error)
 	Update(userID uuid.UUID, id uuid.UUID, req dto.UpdateDiscussionRequest) error
 	Delete(userID uuid.UUID, id uuid.UUID) error
 	AddReply(userID uuid.UUID, discussionID uuid.UUID, req dto.CreateReplyRequest) (*dto.DiscussionReplyResponse, error)
@@ -29,20 +32,75 @@ type DiscussionService interface {
 type discussionService struct {
 	discRepo discussionrepository.DiscussionRepository
 	userRepo userrepository.UserRepository
+	cfg      *config.Config
 }
 
-func NewDiscussionService(discRepo discussionrepository.DiscussionRepository, userRepo userrepository.UserRepository) DiscussionService {
-	return &discussionService{discRepo: discRepo, userRepo: userRepo}
+func NewDiscussionService(discRepo discussionrepository.DiscussionRepository, userRepo userrepository.UserRepository, cfg *config.Config) DiscussionService {
+	return &discussionService{discRepo: discRepo, userRepo: userRepo, cfg: cfg}
+}
+
+func splitTags(value string) []string {
+	result := make([]string, 0)
+	for _, tag := range strings.Split(value, ",") {
+		if tag = strings.TrimSpace(tag); tag != "" {
+			result = append(result, tag)
+		}
+	}
+	return result
+}
+
+func normalizeDiscussionVisibility(value string) (string, error) {
+	visibility := strings.ToLower(strings.TrimSpace(value))
+	if visibility == "" || visibility == "public" || visibility == "open" {
+		return "open", nil
+	}
+	if visibility == "private" {
+		return visibility, nil
+	}
+	return "", errors.New("visibility must be open or private")
+}
+
+func discussionVisibility(value string) string {
+	visibility, err := normalizeDiscussionVisibility(value)
+	if err != nil {
+		return value
+	}
+	return visibility
+}
+
+func (s *discussionService) mediaURL(value string) string {
+	return utils.NormalizeSupabaseStorageURL(value, s.cfg)
+}
+
+func discussionAvatarURL(user model.User) string {
+	if avatar := strings.TrimSpace(user.AvatarURL); avatar != "" {
+		return avatar
+	}
+	seed := user.FullName
+	if strings.TrimSpace(seed) == "" {
+		seed = user.ID.String()
+	}
+	return "https://api.dicebear.com/9.x/initials/svg?seed=" + url.QueryEscape(seed)
 }
 
 func (s *discussionService) Create(userID uuid.UUID, req dto.CreateDiscussionRequest) (uuid.UUID, error) {
+	visibility, err := normalizeDiscussionVisibility(req.Visibility)
+	if err != nil {
+		return uuid.Nil, err
+	}
 	disc := &model.Discussion{
-		UserID:      userID,
-		Title:       req.Title,
-		Description: req.GetDescription(),
-		Category:    req.Category,
-		Tags:        req.Tags,
-		Status:      "open",
+		UserID:         userID,
+		Title:          req.Title,
+		Description:    req.GetDescription(),
+		Background:     req.Background,
+		Objective:      req.Objective,
+		ExpectedOutput: req.ExpectedOutput,
+		MediaURL:       req.GetMediaURL(),
+		TopicID:        req.TopicID,
+		Category:       req.Category,
+		Tags:           string(req.Tags),
+		Status:         "open",
+		Visibility:     visibility,
 	}
 
 	if err := s.discRepo.Create(disc); err != nil {
@@ -70,33 +128,47 @@ func (s *discussionService) GetByID(id uuid.UUID, currentUserID *uuid.UUID) (*dt
 	}
 
 	return &dto.DiscussionDetailResponse{
-		ID:                 disc.ID,
-		Title:              disc.Title,
-		Description:        disc.Description,
-		Excerpt:            disc.Description,
-		Category:           disc.Category,
-		Tags:               disc.Tags,
-		Status:             disc.Status,
-		IsInCollaboration:  disc.IsInCollaboration,
-		Replies:            replyCount,
-		UpvoteCount:        upvoteCount,
-		HasUpvoted:         hasUpvoted,
-		Time:               disc.CreatedAt,
-		CreatedAt:          disc.CreatedAt,
-		AuthorID:           disc.User.ID,
-		Author:             formatAuthorName(disc.User.PrefixTitle, disc.User.FullName, disc.User.SuffixTitle),
-		PrefixTitle:        disc.User.PrefixTitle,
-		SuffixTitle:        disc.User.SuffixTitle,
-		Role:               disc.User.Role,
-		AvatarURL:          disc.User.AvatarURL,
-		SourceDiscussionID: disc.SourceDiscussionID,
+		ID:                     disc.ID,
+		Title:                  disc.Title,
+		Description:            disc.Description,
+		Background:             disc.Background,
+		Objective:              disc.Objective,
+		ExpectedOutput:         disc.ExpectedOutput,
+		MediaURL:               s.mediaURL(disc.MediaURL),
+		TopicID:                disc.TopicID,
+		Excerpt:                disc.Description,
+		Category:               disc.Category,
+		Tags:                   splitTags(disc.Tags),
+		Status:                 disc.Status,
+		Visibility:             discussionVisibility(disc.Visibility),
+		IsInCollaboration:      disc.IsInCollaboration,
+		IsInCollaborationSnake: disc.IsInCollaboration,
+		HasActiveCollaboration: disc.IsInCollaboration,
+		CollaborationStatus:    collaborationStatus(disc.IsInCollaboration),
+		Replies:                replyCount,
+		RepliesCount:           replyCount,
+		UpvoteCount:            upvoteCount,
+		HasUpvoted:             hasUpvoted,
+		Time:                   disc.CreatedAt,
+		CreatedAt:              disc.CreatedAt,
+		UpdatedAt:              disc.UpdatedAt,
+		AuthorID:               disc.User.ID,
+		Author:                 formatAuthorName(disc.User.PrefixTitle, disc.User.FullName, disc.User.SuffixTitle),
+		PrefixTitle:            disc.User.PrefixTitle,
+		SuffixTitle:            disc.User.SuffixTitle,
+		Role:                   disc.User.Role,
+		AvatarURL:              discussionAvatarURL(disc.User),
+		AvatarUrl:              discussionAvatarURL(disc.User),
+		SourceDiscussionID:     disc.SourceDiscussionID,
 		Creator: dto.DiscussionCreator{
 			ID:          disc.User.ID,
+			Email:       disc.User.Email,
 			FullName:    formatAuthorName(disc.User.PrefixTitle, disc.User.FullName, disc.User.SuffixTitle),
 			PrefixTitle: disc.User.PrefixTitle,
 			SuffixTitle: disc.User.SuffixTitle,
 			Role:        disc.User.Role,
-			AvatarURL:   disc.User.AvatarURL,
+			AvatarURL:   discussionAvatarURL(disc.User),
+			AvatarUrl:   discussionAvatarURL(disc.User),
 		},
 		RepliesList: s.toDiscussionReplyResponses(disc.Replies),
 	}, nil
@@ -139,8 +211,8 @@ func (s *discussionService) ListReplies(discussionID uuid.UUID, page, limit int)
 	}, total, nil
 }
 
-func (s *discussionService) List(search, category, role, sort string, page, limit int, currentUserID *uuid.UUID) ([]dto.DiscussionResponse, int64, error) {
-	discs, total, err := s.discRepo.List(search, category, role, sort, page, limit)
+func (s *discussionService) List(search, category, role, sort string, page, limit int, currentUserID *uuid.UUID, ownerID *uuid.UUID) ([]dto.DiscussionResponse, int64, error) {
+	discs, total, err := s.discRepo.List(search, category, role, sort, page, limit, ownerID)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -156,24 +228,47 @@ func (s *discussionService) List(search, category, role, sort string, page, limi
 		}
 
 		res[i] = dto.DiscussionResponse{
-			ID:                 d.ID,
-			Title:              d.Title,
-			Description:        d.Description,
-			Category:           d.Category,
-			Tags:               d.Tags,
-			Status:             d.Status,
-			IsInCollaboration:  d.IsInCollaboration,
-			Replies:            replyCount,
-			UpvoteCount:        upvoteCount,
-			HasUpvoted:         hasUpvoted,
-			Time:               d.CreatedAt,
-			AuthorID:           d.User.ID,
-			Author:             formatAuthorName(d.User.PrefixTitle, d.User.FullName, d.User.SuffixTitle),
-			PrefixTitle:        d.User.PrefixTitle,
-			SuffixTitle:        d.User.SuffixTitle,
-			Role:               d.User.Role,
-			AvatarURL:          d.User.AvatarURL,
-			SourceDiscussionID: d.SourceDiscussionID,
+			ID:                     d.ID,
+			Title:                  d.Title,
+			Description:            d.Description,
+			Background:             d.Background,
+			Objective:              d.Objective,
+			ExpectedOutput:         d.ExpectedOutput,
+			MediaURL:               s.mediaURL(d.MediaURL),
+			TopicID:                d.TopicID,
+			Category:               d.Category,
+			Tags:                   splitTags(d.Tags),
+			Status:                 d.Status,
+			Visibility:             discussionVisibility(d.Visibility),
+			IsInCollaboration:      d.IsInCollaboration,
+			IsInCollaborationSnake: d.IsInCollaboration,
+			HasActiveCollaboration: d.IsInCollaboration,
+			CollaborationStatus:    collaborationStatus(d.IsInCollaboration),
+			Replies:                replyCount,
+			RepliesCount:           replyCount,
+			UpvoteCount:            upvoteCount,
+			HasUpvoted:             hasUpvoted,
+			Time:                   d.CreatedAt,
+			CreatedAt:              d.CreatedAt,
+			UpdatedAt:              d.UpdatedAt,
+			AuthorID:               d.User.ID,
+			Author:                 formatAuthorName(d.User.PrefixTitle, d.User.FullName, d.User.SuffixTitle),
+			PrefixTitle:            d.User.PrefixTitle,
+			SuffixTitle:            d.User.SuffixTitle,
+			Role:                   d.User.Role,
+			AvatarURL:              discussionAvatarURL(d.User),
+			AvatarUrl:              discussionAvatarURL(d.User),
+			SourceDiscussionID:     d.SourceDiscussionID,
+			Creator: dto.DiscussionCreator{
+				ID:          d.User.ID,
+				Email:       d.User.Email,
+				FullName:    formatAuthorName(d.User.PrefixTitle, d.User.FullName, d.User.SuffixTitle),
+				PrefixTitle: d.User.PrefixTitle,
+				SuffixTitle: d.User.SuffixTitle,
+				Role:        d.User.Role,
+				AvatarURL:   discussionAvatarURL(d.User),
+				AvatarUrl:   discussionAvatarURL(d.User),
+			},
 		}
 	}
 
@@ -192,12 +287,25 @@ func (s *discussionService) Update(userID uuid.UUID, id uuid.UUID, req dto.Updat
 		return errors.New("unauthorized to update this discussion")
 	}
 
-	disc.Title = req.Title
+	if strings.TrimSpace(req.Title) != "" {
+		disc.Title = req.Title
+	}
 	if desc := req.GetDescription(); desc != "" {
 		disc.Description = desc
 	}
-	disc.Category = req.Category
-	disc.Tags = req.Tags
+	if strings.TrimSpace(req.Category) != "" {
+		disc.Category = req.Category
+	}
+	if req.Tags != nil {
+		disc.Tags = string(*req.Tags)
+	}
+	if strings.TrimSpace(req.Visibility) != "" {
+		visibility, visibilityErr := normalizeDiscussionVisibility(req.Visibility)
+		if visibilityErr != nil {
+			return visibilityErr
+		}
+		disc.Visibility = visibility
+	}
 	if req.Status != "" {
 		disc.Status = req.Status
 	}
@@ -255,7 +363,8 @@ func (s *discussionService) AddReply(userID uuid.UUID, discussionID uuid.UUID, r
 			PrefixTitle: u.PrefixTitle,
 			SuffixTitle: u.SuffixTitle,
 			Role:        u.Role,
-			AvatarURL:   u.AvatarURL,
+			AvatarURL:   discussionAvatarURL(*u),
+			AvatarUrl:   discussionAvatarURL(*u),
 		},
 	}, nil
 }
@@ -287,11 +396,13 @@ func (s *discussionService) toDiscussionReplyResponse(r model.DiscussionReply) d
 		CreatedAt: r.CreatedAt,
 		Creator: dto.DiscussionCreator{
 			ID:          r.User.ID,
+			Email:       r.User.Email,
 			FullName:    formatAuthorName(r.User.PrefixTitle, r.User.FullName, r.User.SuffixTitle),
 			PrefixTitle: r.User.PrefixTitle,
 			SuffixTitle: r.User.SuffixTitle,
 			Role:        r.User.Role,
-			AvatarURL:   r.User.AvatarURL,
+			AvatarURL:   discussionAvatarURL(r.User),
+			AvatarUrl:   discussionAvatarURL(r.User),
 		},
 	}
 }
@@ -307,6 +418,13 @@ func formatAuthorName(prefix, fullName, suffix string) string {
 		name += ", " + suffix
 	}
 	return name
+}
+
+func collaborationStatus(active bool) string {
+	if active {
+		return "active"
+	}
+	return "none"
 }
 
 func (s *discussionService) toDiscussionReplyResponses(replies []model.DiscussionReply) []dto.DiscussionReplyResponse {

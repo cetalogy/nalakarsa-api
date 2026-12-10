@@ -217,6 +217,20 @@ func (h *UserHandler) GetMyStats(c *gin.Context) {
 	utils.JSONResponse(c, http.StatusOK, "My stats retrieved successfully", stats, nil)
 }
 
+func (h *UserHandler) GetUserStats(c *gin.Context) {
+	targetUser, err := h.userService.ResolveUser(c.Param("id"))
+	if err != nil || targetUser == nil {
+		utils.ErrorJSONResponseWithMessage(c, http.StatusNotFound, "User not found")
+		return
+	}
+	stats, err := h.userService.GetUserStats(targetUser.ID)
+	if err != nil {
+		utils.ErrorJSONResponseWithMessage(c, http.StatusInternalServerError, err.Error())
+		return
+	}
+	utils.JSONResponse(c, http.StatusOK, "User stats retrieved successfully", stats, nil)
+}
+
 func (h *UserHandler) UploadAvatar(c *gin.Context) {
 	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, constant.MaxAvatarRequestSize)
 	var userID uuid.UUID
@@ -305,8 +319,8 @@ func (h *UserHandler) UploadAvatar(c *gin.Context) {
 	log.Printf("[AVATAR UPLOAD SUCCESS] User %s avatar set to %s", userID, secureURL)
 
 	utils.JSONResponse(c, http.StatusOK, "Avatar uploaded successfully", gin.H{
-		"avatar_url": secureURL,
 		"avatarUrl":  secureURL,
+		"avatar_url": secureURL,
 	}, nil)
 }
 
@@ -351,6 +365,50 @@ func (h *UserHandler) ToggleFollow(c *gin.Context) {
 	}
 
 	utils.JSONResponse(c, http.StatusOK, res.Message, res, nil)
+}
+
+func (h *UserHandler) FollowUser(c *gin.Context) {
+	h.changeFollow(c, true)
+}
+
+func (h *UserHandler) UnfollowUser(c *gin.Context) {
+	h.changeFollow(c, false)
+}
+
+func (h *UserHandler) changeFollow(c *gin.Context, follow bool) {
+	userID, exists := c.Get("user_id")
+	if !exists {
+		utils.ErrorJSONResponseWithMessage(c, http.StatusUnauthorized, "Unauthorized")
+		return
+	}
+	currentUserID, ok := userID.(uuid.UUID)
+	if !ok {
+		utils.ErrorJSONResponseWithMessage(c, http.StatusUnauthorized, "Unauthorized")
+		return
+	}
+	targetUser, err := h.userService.ResolveUser(c.Param("id"))
+	if err != nil || targetUser == nil {
+		utils.ErrorJSONResponseWithMessage(c, http.StatusNotFound, "Target user not found")
+		return
+	}
+
+	var response *dto.ToggleFollowResponse
+	if follow {
+		response, err = h.userService.Follow(currentUserID, targetUser.ID)
+	} else {
+		response, err = h.userService.Unfollow(currentUserID, targetUser.ID)
+	}
+	if err != nil {
+		statusCode := http.StatusInternalServerError
+		if err.Error() == "target user not found" {
+			statusCode = http.StatusNotFound
+		} else if err.Error() == "cannot follow yourself" || err.Error() == "cannot unfollow yourself" {
+			statusCode = http.StatusBadRequest
+		}
+		utils.ErrorJSONResponseWithMessage(c, statusCode, err.Error())
+		return
+	}
+	utils.JSONResponse(c, http.StatusOK, response.Message, response, nil)
 }
 
 func (h *UserHandler) GetFollowers(c *gin.Context) {
