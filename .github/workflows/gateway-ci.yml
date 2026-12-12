@@ -1,0 +1,35 @@
+name: Gateway CI
+
+on:
+  push:
+    branches: [feature/gateway-dev]
+
+  pull_request:
+    branches: [stagging]
+    paths:
+      - 'gateway/**'
+      - 'go.mod'
+      - 'go.sum'
+      - 'Dockerfile'
+      - '.dockerignore'
+      - '.github/workflows/gateway-ci.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  test-and-build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+
+      - name: Test Gateway
+        run: go test -count=1 -v ./gateway/...
+
+      - name: Build Gateway image
+        run: docker build --build-arg SERVICE=gateway -t nalakarsa-gateway:ci .
