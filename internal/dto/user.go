@@ -32,17 +32,26 @@ type UserResponse struct {
 	CreatedAt           time.Time `json:"created_at"`
 }
 
+type userResponseJSON UserResponse
+
 func (u UserResponse) MarshalJSON() ([]byte, error) {
-	type alias UserResponse
 	return json.Marshal(struct {
-		alias
+		userResponseJSON
 		AvatarURLSnake string `json:"avatar_url"`
-	}{alias: alias(u), AvatarURLSnake: u.AvatarURL})
+	}{userResponseJSON: userResponseJSON(u), AvatarURLSnake: u.AvatarURL})
 }
 
 type UserProfileStatsResponse struct {
 	UserResponse
 	Stats ProfileStats `json:"stats"`
+}
+
+func (u UserProfileStatsResponse) MarshalJSON() ([]byte, error) {
+	return json.Marshal(struct {
+		userResponseJSON
+		AvatarURLSnake string       `json:"avatar_url"`
+		Stats          ProfileStats `json:"stats"`
+	}{userResponseJSON: userResponseJSON(u.UserResponse), AvatarURLSnake: u.AvatarURL, Stats: u.Stats})
 }
 
 type ProfileStats struct {

@@ -1,0 +1,10 @@
+.git
+.env*
+**/.dev-secrets*
+serviceAccountKey.json
+firebase-service-account*.json
+bin/
+dist/
+out/
+pgdata/
+postgres-data/

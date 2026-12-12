@@ -38,6 +38,29 @@ func TestUserStatsExposePluralDiscussionCountForFE(t *testing.T) {
 	}
 }
 
+func TestPublicProfileIncludesStatsAndAvatarAliases(t *testing.T) {
+	payload, err := json.Marshal(UserProfileStatsResponse{
+		UserResponse: UserResponse{FullName: "Ada", AvatarURL: "https://cdn.example/ada.png"},
+		Stats:        ProfileStats{DiscussionCount: 7},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var result struct {
+		FullName     string       `json:"fullName"`
+		AvatarURL    string       `json:"avatarUrl"`
+		AvatarURLAlt string       `json:"avatar_url"`
+		Stats        ProfileStats `json:"stats"`
+	}
+	if err := json.Unmarshal(payload, &result); err != nil {
+		t.Fatal(err)
+	}
+	if result.FullName != "Ada" || result.AvatarURL != "https://cdn.example/ada.png" ||
+		result.AvatarURLAlt != result.AvatarURL || result.Stats.DiscussionCount != 7 {
+		t.Fatalf("unexpected public profile: %s", payload)
+	}
+}
+
 func TestFollowUserItemExposesSnakeCaseAvatarURL(t *testing.T) {
 	payload, err := json.Marshal(FollowUserItemResponse{ID: uuid.New(), AvatarURL: "https://cdn.example/avatar.png"})
 	if err != nil {

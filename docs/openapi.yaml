@@ -4,8 +4,10 @@ info:
   description: Dokumen spesifikasi API untuk Nalakarsa Backend. Menghubungkan Akademisi, Praktisi, dan Profesional.
   version: 1.0.0
 servers:
+  - url: http://127.0.0.1:18080/api/v1
+    description: Local Docker gateway
   - url: http://localhost:8080/api/v1
-    description: Local development server
+    description: Previous single-process development server
 paths:
   /auth/register:
     post:
@@ -455,6 +457,44 @@ paths:
                 name: { type: string, minLength: 2, maxLength: 120 }
       responses:
         '201': { description: Usulan topik tersimpan dengan status pending }
+
+  /feed:
+    get:
+      tags: [Timeline]
+      summary: Ambil timeline diskusi, kolaborasi, dan publikasi
+      description: Feed berurutan dari terbaru. Item diskusi dan kolaborasi ditampilkan setelah layanan pemilik mengonfirmasi akses dan versi item.
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: scope
+          in: query
+          schema:
+            type: string
+            enum: [for_you, following]
+            default: for_you
+        - name: cursor
+          in: query
+          description: Nilai next_cursor dari halaman sebelumnya.
+          schema:
+            type: string
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 50
+            default: 12
+      responses:
+        '200':
+          description: Halaman timeline berhasil diambil.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TimelineResponse'
+        '400':
+          description: Scope, cursor, atau limit tidak valid.
+        '401':
+          description: Access token tidak ada, tidak valid, atau kedaluwarsa.
 
   /publications/feed:
     get:
@@ -2147,6 +2187,54 @@ components:
         collaborators:
           type: array
           items: { $ref: '#/components/schemas/PublicationCollaborator' }
+    TimelineResponse:
+      type: object
+      required: [data, meta]
+      properties:
+        data:
+          type: array
+          items:
+            $ref: '#/components/schemas/TimelineItem'
+        meta:
+          type: object
+          required: [next_cursor, has_more, limit]
+          properties:
+            next_cursor:
+              type: string
+              nullable: true
+            has_more:
+              type: boolean
+            limit:
+              type: integer
+    TimelineItem:
+      type: object
+      required: [kind, id, author_id, title, summary, category, status, created_at]
+      properties:
+        kind:
+          type: string
+          enum: [discussion, project, publication]
+        id:
+          type: string
+          format: uuid
+        author_id:
+          type: string
+          format: uuid
+        title:
+          type: string
+        summary:
+          type: string
+        category:
+          type: string
+        status:
+          type: string
+        created_at:
+          type: string
+          format: date-time
+        author_name:
+          type: string
+        author_avatar_url:
+          type: string
+
     PublicationFeedResponse:
       type: object
       properties:
