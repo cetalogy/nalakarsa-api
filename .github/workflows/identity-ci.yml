@@ -1,0 +1,55 @@
+name: Identity CI
+
+on:
+  push:
+    branches: [feature/identity-dev]
+  pull_request:
+    branches: [stagging]
+    paths:
+      - 'identity/**'
+      - 'internal/**'
+      - 'community/access/**'
+      - 'community/model/**'
+      - 'community/repository/**'
+      - 'timeline/model/**'
+      - 'go.mod'
+      - 'go.sum'
+      - 'Dockerfile'
+      - '.dockerignore'
+      - '.github/workflows/identity-ci.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  test-and-build:
+    runs-on: ubuntu-latest
+
+    services:
+      postgres:
+        image: postgres:15-alpine
+        env:
+          POSTGRES_DB: identity_ci
+          POSTGRES_PASSWORD: local_ci_only
+        ports:
+          - '5432:5432'
+        options: >-
+          --health-cmd "pg_isready -U postgres -d identity_ci"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+
+      - name: Test Identity
+        env:
+          IDENTITY_TEST_DATABASE_URL: postgres://postgres:local_ci_only@127.0.0.1:5432/identity_ci?sslmode=disable
+        run: go test -count=1 ./identity/...
+
+      - name: Build Identity image
+        run: docker build --build-arg SERVICE=identity -t nalakarsa-identity:ci .
