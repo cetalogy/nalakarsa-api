@@ -1,49 +1,208 @@
-version: '3.8'
+name: nalakarsa-microservices
+
+x-identity-image: &identity-image
+  image: ${COMPOSE_PROJECT_NAME:-nalakarsa-microservices}-identity:dev
+  build:
+    context: .
+    args:
+      SERVICE: identity
+
+x-community-image: &community-image
+  image: ${COMPOSE_PROJECT_NAME:-nalakarsa-microservices}-community:dev
+  build:
+    context: .
+    args:
+      SERVICE: community
+
+x-timeline-image: &timeline-image
+  image: ${COMPOSE_PROJECT_NAME:-nalakarsa-microservices}-timeline:dev
+  build:
+    context: .
+    args:
+      SERVICE: timeline
+
+x-runtime: &runtime
+  restart: unless-stopped
+  networks: [default, database]
+  healthcheck:
+    test: [CMD, wget, -q, -O, /dev/null, 'http://127.0.0.1:8080/readyz']
+    interval: 5s
+    timeout: 3s
+    retries: 10
+    start_period: 10s
+
+x-migration: &migration
+  command: ['-migrate']
+  networks: [database]
+  depends_on:
+    db:
+      condition: service_healthy
+
+x-runtime-env: &runtime-env
+  ENV: development
+  PORT: '8080'
+  CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS:-*}
+  JWT_PUBLIC_KEY_FILE: /run/secrets/identity-public.pem
+
+x-storage-env: &storage-env
+  SUPABASE_URL: ${SUPABASE_URL:-}
+  SUPABASE_SERVICE_ROLE_KEY: ${SUPABASE_SERVICE_ROLE_KEY:-}
+  SUPABASE_STORAGE_BUCKET: ${SUPABASE_STORAGE_BUCKET:-avatars}
+  SUPABASE_ASSET_BUCKET: ${SUPABASE_ASSET_BUCKET:-assets}
+  SUPABASE_ASSET_MAX_FILE_SIZE: ${SUPABASE_ASSET_MAX_FILE_SIZE:-10485760}
+  SUPABASE_CHAT_BUCKET: ${SUPABASE_CHAT_BUCKET:-Chat-attachments}
+  SUPABASE_CHAT_MAX_FILE_SIZE: ${SUPABASE_CHAT_MAX_FILE_SIZE:-10485760}
 
 services:
   db:
     image: postgres:15-alpine
-    container_name: nalakarsa_db
-    restart: always
+    restart: unless-stopped
+    networks: [database]
     environment:
       POSTGRES_USER: postgres
-      POSTGRES_PASSWORD: postgres
-      POSTGRES_DB: nalakarsa
-      PGDATA: /var/lib/postgresql/data/pgdata
-    ports:
-      - "5432:5432"
+      POSTGRES_DB: postgres
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?run scripts/dev-setup.sh first}
+      IDENTITY_DB_PASSWORD: ${IDENTITY_DB_PASSWORD:?run scripts/dev-setup.sh first}
+      IDENTITY_MIGRATION_PASSWORD: ${IDENTITY_MIGRATION_PASSWORD:?run scripts/dev-setup.sh first}
+      COMMUNITY_DB_PASSWORD: ${COMMUNITY_DB_PASSWORD:?run scripts/dev-setup.sh first}
+      COMMUNITY_MIGRATION_PASSWORD: ${COMMUNITY_MIGRATION_PASSWORD:?run scripts/dev-setup.sh first}
+      TIMELINE_DB_PASSWORD: ${TIMELINE_DB_PASSWORD:?run scripts/dev-setup.sh first}
+      TIMELINE_MIGRATION_PASSWORD: ${TIMELINE_MIGRATION_PASSWORD:?run scripts/dev-setup.sh first}
     volumes:
       - pgdata:/var/lib/postgresql/data
+      - ./deploy/postgres/10-services.sql:/docker-entrypoint-initdb.d/10-services.sql:ro
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U postgres -d nalakarsa"]
-      interval: 5s
-      timeout: 5s
-      retries: 5
+      test: [CMD, pg_isready, -h, 127.0.0.1, -U, postgres, -d, postgres]
+      interval: 3s
+      timeout: 3s
+      retries: 20
 
-  app:
-    build:
-      context: .
-      dockerfile: Dockerfile
-    container_name: nalakarsa_app
-    restart: always
-    ports:
-      - "8080:8080"
+  mailpit:
+    image: axllent/mailpit:v1.34.1
+    restart: unless-stopped
     environment:
-      - PORT=8080
-      - ENV=production
-      - DB_HOST=db
-      - DB_PORT=5432
-      - DB_USER=postgres
-      - DB_PASSWORD=postgres
-      - DB_NAME=nalakarsa
-      - DB_SSLMODE=disable
-      - JWT_SECRET=supersecretjwtkeychangeinproduction
-      - JWT_REFRESH_SECRET=supersecretjwtrefreshkeychangeinproduction
-      - JWT_ACCESS_EXPIRATION=900
-      - JWT_REFRESH_EXPIRATION=604800
+      MP_DISABLE_VERSION_CHECK: 'true'
+      MP_SMTP_AUTH: 'nalakarsa:${MAILPIT_SMTP_PASSWORD:?run scripts/dev-setup.sh first}'
+      MP_SMTP_TLS_CERT: /run/secrets/mailpit-cert.pem
+      MP_SMTP_TLS_KEY: /run/secrets/mailpit-key.pem
+      MP_SMTP_REQUIRE_STARTTLS: 'true'
+    ports:
+      - '127.0.0.1:${MAILPIT_PORT:-18025}:8025'
+    secrets: [mailpit-cert.pem, mailpit-key.pem]
+    healthcheck:
+      test: [CMD, /mailpit, readyz]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  identity-migrate:
+    <<: [*identity-image, *migration]
+    environment:
+      MIGRATION_DATABASE_URL: 'postgres://identity_migrator:${IDENTITY_MIGRATION_PASSWORD:?run scripts/dev-setup.sh first}@db:5432/nalakarsa_identity?sslmode=disable'
+
+  community-migrate:
+    <<: [*community-image, *migration]
+    environment:
+      MIGRATION_DATABASE_URL: 'postgres://community_migrator:${COMMUNITY_MIGRATION_PASSWORD:?run scripts/dev-setup.sh first}@db:5432/nalakarsa_community?sslmode=disable'
+
+  timeline-migrate:
+    <<: [*timeline-image, *migration]
+    environment:
+      MIGRATION_DATABASE_URL: 'postgres://timeline_migrator:${TIMELINE_MIGRATION_PASSWORD:?run scripts/dev-setup.sh first}@db:5432/nalakarsa_timeline?sslmode=disable'
+
+  identity:
+    <<: [*identity-image, *runtime]
+    environment:
+      <<: [*runtime-env, *storage-env]
+      DATABASE_URL: 'postgres://identity_app:${IDENTITY_DB_PASSWORD:?run scripts/dev-setup.sh first}@db:5432/nalakarsa_identity?sslmode=disable'
+      COMMUNITY_BASE_URL: http://community:8080
+      TIMELINE_BASE_URL: http://timeline:8080
+      IDENTITY_TO_COMMUNITY_TOKEN: ${IDENTITY_TO_COMMUNITY_TOKEN:?run scripts/dev-setup.sh first}
+      IDENTITY_TO_TIMELINE_TOKEN: ${IDENTITY_TO_TIMELINE_TOKEN:?run scripts/dev-setup.sh first}
+      COMMUNITY_TO_IDENTITY_TOKEN: ${COMMUNITY_TO_IDENTITY_TOKEN:?run scripts/dev-setup.sh first}
+      JWT_SIGNING_KEY_FILE: /run/secrets/identity-private.pem
+      JWT_REFRESH_SECRET: ${JWT_REFRESH_SECRET:?run scripts/dev-setup.sh first}
+      JWT_ACCESS_EXPIRATION: ${JWT_ACCESS_EXPIRATION:-900}
+      JWT_REFRESH_EXPIRATION: ${JWT_REFRESH_EXPIRATION:-604800}
+      FRONTEND_URL: ${FRONTEND_URL:-http://localhost:5173}
+      SMTP_HOST: mailpit
+      SMTP_PORT: '1025'
+      SMTP_USERNAME: nalakarsa
+      SMTP_PASSWORD: ${MAILPIT_SMTP_PASSWORD:?run scripts/dev-setup.sh first}
+      SMTP_FROM: no-reply@nalakarsa.local
+      SSL_CERT_FILE: /run/secrets/mailpit-cert.pem
+    secrets: [identity-public.pem, identity-private.pem, mailpit-cert.pem]
     depends_on:
-      db:
+      identity-migrate:
+        condition: service_completed_successfully
+      mailpit:
         condition: service_healthy
 
+  community:
+    <<: [*community-image, *runtime]
+    environment:
+      <<: [*runtime-env, *storage-env]
+      DATABASE_URL: 'postgres://community_app:${COMMUNITY_DB_PASSWORD:?run scripts/dev-setup.sh first}@db:5432/nalakarsa_community?sslmode=disable'
+      IDENTITY_BASE_URL: http://identity:8080
+      TIMELINE_BASE_URL: http://timeline:8080
+      IDENTITY_TO_COMMUNITY_TOKEN: ${IDENTITY_TO_COMMUNITY_TOKEN:?run scripts/dev-setup.sh first}
+      COMMUNITY_TO_IDENTITY_TOKEN: ${COMMUNITY_TO_IDENTITY_TOKEN:?run scripts/dev-setup.sh first}
+      COMMUNITY_TO_TIMELINE_TOKEN: ${COMMUNITY_TO_TIMELINE_TOKEN:?run scripts/dev-setup.sh first}
+      TIMELINE_TO_COMMUNITY_TOKEN: ${TIMELINE_TO_COMMUNITY_TOKEN:?run scripts/dev-setup.sh first}
+      FIREBASE_DATABASE_URL: ${FIREBASE_DATABASE_URL:-}
+      FIREBASE_DATABASE_SECRET: ${FIREBASE_DATABASE_SECRET:-}
+    secrets: [identity-public.pem]
+    depends_on:
+      community-migrate:
+        condition: service_completed_successfully
+
+  timeline:
+    <<: [*timeline-image, *runtime]
+    environment:
+      <<: *runtime-env
+      DATABASE_URL: 'postgres://timeline_app:${TIMELINE_DB_PASSWORD:?run scripts/dev-setup.sh first}@db:5432/nalakarsa_timeline?sslmode=disable'
+      COMMUNITY_BASE_URL: http://community:8080
+      IDENTITY_TO_TIMELINE_TOKEN: ${IDENTITY_TO_TIMELINE_TOKEN:?run scripts/dev-setup.sh first}
+      COMMUNITY_TO_TIMELINE_TOKEN: ${COMMUNITY_TO_TIMELINE_TOKEN:?run scripts/dev-setup.sh first}
+      TIMELINE_TO_COMMUNITY_TOKEN: ${TIMELINE_TO_COMMUNITY_TOKEN:?run scripts/dev-setup.sh first}
+    secrets: [identity-public.pem]
+    depends_on:
+      timeline-migrate:
+        condition: service_completed_successfully
+
+  gateway:
+    build:
+      context: .
+      args:
+        SERVICE: gateway
+    restart: unless-stopped
+    environment:
+      ENV: development
+      PORT: '8080'
+      CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS:-*}
+      IDENTITY_BASE_URL: http://identity:8080
+      COMMUNITY_BASE_URL: http://community:8080
+      TIMELINE_BASE_URL: http://timeline:8080
+    ports:
+      - '127.0.0.1:${GATEWAY_PORT:-18080}:8080'
+    healthcheck:
+      test: [CMD, wget, -q, -O, /dev/null, 'http://127.0.0.1:8080/healthz']
+      interval: 5s
+      timeout: 3s
+      retries: 10
 volumes:
   pgdata:
+
+networks:
+  database:
+    internal: true
+
+secrets:
+  identity-public.pem:
+    file: ./deploy/.dev-secrets/identity-public.pem
+  identity-private.pem:
+    file: ./deploy/.dev-secrets/identity-private.pem
+  mailpit-cert.pem:
+    file: ./deploy/.dev-secrets/mailpit-cert.pem
+  mailpit-key.pem:
+    file: ./deploy/.dev-secrets/mailpit-key.pem

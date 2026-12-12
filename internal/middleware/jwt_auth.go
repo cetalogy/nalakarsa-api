@@ -23,16 +23,16 @@ func AuthMiddleware(cfg *config.Config) gin.HandlerFunc {
 
 		parts := strings.Split(authHeader, " ")
 		if len(parts) != 2 || parts[0] != "Bearer" {
-			log.Printf("[AUTH FAILED] %s %s from %s - Reason: Invalid Bearer format (Header was: '%s')", c.Request.Method, c.Request.URL.Path, c.ClientIP(), authHeader)
+			log.Printf("[AUTH FAILED] %s %s from %s - Reason: Invalid Bearer format", c.Request.Method, c.Request.URL.Path, c.ClientIP())
 			utils.ErrorJSONResponseWithMessage(c, http.StatusUnauthorized, "Authorization header format must be Bearer <token>")
 			c.Abort()
 			return
 		}
 
 		tokenString := parts[1]
-		claims, err := utils.ValidateToken(tokenString, cfg.JWTSecret)
+		claims, err := utils.ValidateAccessToken(tokenString, cfg)
 		if err != nil {
-			log.Printf("[AUTH FAILED] %s %s from %s - Reason: Token validation failed: %v", c.Request.Method, c.Request.URL.Path, c.ClientIP(), err)
+			log.Printf("[AUTH FAILED] %s %s from %s - Reason: Token validation failed", c.Request.Method, c.Request.URL.Path, c.ClientIP())
 			utils.ErrorJSONResponseWithMessage(c, http.StatusUnauthorized, "Invalid or expired access token")
 			c.Abort()
 			return
@@ -62,7 +62,7 @@ func OptionalAuthMiddleware(cfg *config.Config) gin.HandlerFunc {
 			return
 		}
 
-		claims, err := utils.ValidateToken(parts[1], cfg.JWTSecret)
+		claims, err := utils.ValidateAccessToken(parts[1], cfg)
 		if err != nil {
 			utils.ErrorJSONResponseWithMessage(c, http.StatusUnauthorized, "Invalid or expired access token")
 			c.Abort()

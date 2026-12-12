@@ -1,6 +1,7 @@
 package config
 
 import (
+	"crypto/ed25519"
 	"log"
 	"os"
 	"strconv"
@@ -34,6 +35,10 @@ type Config struct {
 	FirebaseDatabaseSecret   string
 	JWTSecret                string
 	JWTRefreshSecret         string
+	JWTSigningKeyFile        string
+	JWTPublicKeyFile         string
+	JWTSigningKey            ed25519.PrivateKey
+	JWTPublicKey             ed25519.PublicKey
 	JWTAccessExpiration      int
 	JWTRefreshExpiration     int
 	MaxActiveRefreshTokens   int
@@ -93,9 +98,11 @@ func LoadConfig() *Config {
 		BrevoAPIKey:              getEnv("BREVO_API_KEY", ""),
 		// DATABASE_URL is supplied by Railway's Postgres service. DB_PASSWORD is
 		// only needed when using the individual DB_* variables locally.
-		DBPassword:       getEnv("DB_PASSWORD", getEnv("PGPASSWORD", "")),
-		JWTSecret:        getEnvRequired("JWT_SECRET"),
-		JWTRefreshSecret: getEnvRequired("JWT_REFRESH_SECRET"),
+		DBPassword:        getEnv("DB_PASSWORD", getEnv("PGPASSWORD", "")),
+		JWTSecret:         getEnv("JWT_SECRET", ""),
+		JWTRefreshSecret:  getEnv("JWT_REFRESH_SECRET", ""),
+		JWTSigningKeyFile: getEnv("JWT_SIGNING_KEY_FILE", ""),
+		JWTPublicKeyFile:  getEnv("JWT_PUBLIC_KEY_FILE", ""),
 	}
 }
 func getEnv(key, defaultValue string) string {
@@ -103,13 +110,6 @@ func getEnv(key, defaultValue string) string {
 		return value
 	}
 	return defaultValue
-}
-func getEnvRequired(key string) string {
-	value, exists := os.LookupEnv(key)
-	if !exists || value == "" {
-		log.Fatalf("Environment variable %s is required but not set.", key)
-	}
-	return value
 }
 func getEnvAsInt(key string, defaultValue int) int {
 	valueStr := getEnv(key, "")

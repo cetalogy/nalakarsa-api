@@ -79,3 +79,6 @@ postgres-data/
 *.out
 *.cov
 coverage.html
+
+# Local microservices setup
+deploy/.dev-secrets*/
