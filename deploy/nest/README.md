@@ -201,7 +201,38 @@ Uji mengharapkan HTTP 404 pada API internal, 401 pada profil tanpa token, lalu l
 
 ## 7. Aktifkan CD per service
 
-Di GitHub, buat empat **Environments** bernama `nest-identity`, `nest-community`, `nest-timeline`, dan `nest-gateway`. Pada masing-masing environment, pilih deployment tag rule `nest/<service>/*`. Batasi pembuatan/perubahan/penghapusan tag rilis melalui repository ruleset kepada operator rilis. Runner GitHub harus dapat menjangkau port SSH host tersebut.
+### Timeline di Nest
+
+Nest mengambil rilis lewat HTTPS keluar. Operator menjalankan perintah server melalui sesi SSH. Tag `nest/timeline/*` baru memicu workflow `Prepare Timeline release for Nest`. Setelah CI Timeline lulus, job `ready-for-nest` memakai environment `nest-timeline` dan aturan tag yang sudah dikonfigurasi. Job ini mengonfirmasi kelayakan rilis. Hasil deploy dan kesehatan aplikasi tercatat di Nest.
+
+Pertahankan pembatasan pembuatan, perubahan, dan penghapusan tag rilis pada operator yang berwenang. Akses keluar yang diperlukan adalah HTTPS ke `api.github.com` dan `github.com`, serta akses registry yang sudah dipakai build di Nest. Repo publik ini dapat diperiksa melalui API tanpa token. Operator sudah memasang izin sudo noninteraktif untuk `/usr/local/sbin/nalakarsa-release timeline /opt/nalakarsa/timeline`.
+
+Pasang paket dari **SHA penuh hasil merge yang telah direview**. Jalankan di Nest sebagai `userdev`:
+
+```bash
+SRC=/opt/nalakarsa/timeline/source
+REV='<SHA-penuh-hasil-merge>'
+git -C "$SRC" fetch --no-tags origin stagging &&
+git -C "$SRC" merge-base --is-ancestor "$REV" FETCH_HEAD &&
+DIR=$(mktemp -d) &&
+git -C "$SRC" archive --output="$DIR/pull.tar" "$REV" deploy/nest/pull-timeline &&
+tar -xf "$DIR/pull.tar" -C "$DIR" &&
+sudo bash "$DIR/deploy/nest/pull-timeline/install.sh"
+```
+
+Installer mencocokkan image dan health container dengan entri terakhir dalam `releases.log` saat inisialisasi. Timer menjalankan satu proses sebagai `userdev` setiap lima menit. Terbitkan tag baru untuk SHA yang memuat workflow ini setelah merge. Untuk verifikasi pertama, jalankan pemeriksaan setelah CI tag selesai dan sebelum menyalakan timer:
+
+```bash
+python3 -I /usr/local/lib/nalakarsa/pull-timeline.py --check
+sudo systemctl start nalakarsa-timeline-pull.service
+sudo journalctl -u nalakarsa-timeline-pull.service -n 25 --no-pager
+```
+
+Cocokkan baris `Healthy timeline` dengan SHA tag. Jalankan E2E langkah 6, kemudian aktifkan pemantauan dengan `sudo systemctl enable --now nalakarsa-timeline-pull.timer`. Skrip memeriksa run terbaru, hasil gate, tag yang masih menunjuk SHA yang diuji, dan urutan commit terhadap rilis sehat serta `stagging`. Percobaan yang sudah diproses tercatat di `/var/lib/nalakarsa-timeline-pull/state.json`. Bila deploy di Nest gagal, periksa journal, kondisi container, dan log migrasi terlebih dahulu. Untuk mencoba SHA yang sama setelah perbaikan, jalankan **Re-run all jobs** pada run tag tersebut dan tunggu gate lulus kembali. Untuk rollback manual, hentikan timer, tunggu service selesai, lalu ikuti langkah 8. Aktifkan kembali timer saat siap menerima rilis berikutnya.
+
+### Identity, Community, dan Gateway melalui SSH
+
+Di GitHub, buat **Environments** bernama `nest-identity`, `nest-community`, dan `nest-gateway`. Pada masing-masing environment, pilih deployment tag rule `nest/<service>/*`. Batasi pembuatan/perubahan/penghapusan tag rilis melalui repository ruleset kepada operator rilis. Runner GitHub harus dapat menjangkau port SSH host tersebut.
 
 | Jenis | Nama | Nilai untuk Nest |
 | --- | --- | --- |
@@ -214,10 +245,10 @@ Di GitHub, buat empat **Environments** bernama `nest-identity`, `nest-community`
 
 Untuk memperoleh host key lewat sesi Nest yang sudah dipercaya, jalankan `sudo ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub`. Bentuk baris known_hosts dari public key tersebut. Di Mac, buat empat key deploy tersendiri bila belum tersedia (`ssh-keygen -t ed25519 -f <path-baru>`). Runner menggunakan key noninteraktif. Tempatkan private key hanya di secret GitHub untuk environment terkait. Key ini berbeda dari key Git read-only server dan key JWT aplikasi.
 
-Di **Nest**, tambahkan satu baris per **public key CD** ke `~userdev/.ssh/authorized_keys`. Gunakan service/direktori yang sesuai pada setiap baris, pertahankan baris SSH operator yang sudah ada, mode direktori 0700 dan file 0600. Contoh untuk Timeline:
+Di **Nest**, tambahkan satu baris per **public key CD** ke `~userdev/.ssh/authorized_keys`. Gunakan service/direktori yang sesuai pada setiap baris, pertahankan baris SSH operator yang sudah ada, mode direktori 0700 dan file 0600. Contoh untuk Community:
 
 ```text
-restrict,command="sudo -n /usr/local/sbin/nalakarsa-release timeline /opt/nalakarsa/timeline" ssh-ed25519 <PUBLIC_KEY_CD_TIMELINE> nest-timeline
+restrict,command="sudo -n /usr/local/sbin/nalakarsa-release community /opt/nalakarsa/community" ssh-ed25519 <PUBLIC_KEY_CD_COMMUNITY> nest-community
 ```
 
 Melalui `sudo visudo -f /etc/sudoers.d/nalakarsa-release` berikan sudo noninteraktif hanya untuk pasangan perintah dan argumen yang digunakan forced command. File root:root 0440. Validasi dengan `sudo visudo -cf /etc/sudoers`. Operator tetap menggunakan sudo interaktif untuk backup dan rollback.
@@ -236,13 +267,13 @@ cd /Users/mymac/nalakarsa-nest
 git fetch origin stagging
 SHA=$(git rev-parse origin/stagging)
 git show -s --oneline "$SHA"
-git show "$SHA:.github/workflows/timeline-ci.yml" | grep 'nest/timeline/'
+git show "$SHA:.github/workflows/nest-timeline-release.yml" | grep 'nest/timeline/'
 TAG="nest/timeline/$(git rev-parse --short=12 "$SHA")"
 git tag "$TAG" "$SHA"
 git push origin "refs/tags/$TAG"
 ```
 
-Ganti `timeline` pada prefix untuk service lain. CI menguji dan membangun service pada SHA tag, lalu job deploy memakai SSH yang dipasangi host key dan mengirim directory beserta SHA ke forced command. Nest membangun image akhir secara lokal. Tidak ada registry aplikasi yang perlu disiapkan. Jika retry untuk SHA sama diperlukan, gunakan **Re-run failed jobs** pada run tag tersebut. Sebelum melepas tag yang mengubah skema, jalankan backup service di langkah 5. Catat URL run, SHA, image ID, health dan hasil E2E. [Filter tag GitHub Actions](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/trigger-a-workflow)
+Untuk Timeline, ikuti pemeriksaan lokal di atas. Untuk service lain, ganti `timeline` pada prefix. CI menguji dan membangun service pada SHA tag, lalu job deploy memakai SSH yang dipasangi host key dan mengirim directory beserta SHA ke forced command. Nest membangun image akhir secara lokal. Tidak ada registry aplikasi yang perlu disiapkan. Jika retry untuk SHA sama diperlukan, gunakan **Re-run failed jobs** pada run tag tersebut. Sebelum melepas tag yang mengubah skema, jalankan backup service di langkah 5. Catat URL run, SHA, image ID, health dan hasil E2E. [Filter tag GitHub Actions](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/trigger-a-workflow)
 
 ## 8. Rollback satu service di Nest
 

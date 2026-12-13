@@ -1,0 +1,21 @@
+name: Prepare Timeline release for Nest
+
+on:
+  push:
+    tags: ['nest/timeline/*']
+
+permissions:
+  contents: read
+
+jobs:
+  test-and-build:
+    if: github.event.created && !github.event.deleted
+    uses: ./.github/workflows/timeline-ci.yml
+
+  ready-for-nest:
+    needs: test-and-build
+    runs-on: ubuntu-latest
+    environment: nest-timeline
+    steps:
+      - name: Mark the tested commit ready for Nest
+        run: echo "Timeline $GITHUB_SHA is ready for Nest to pull." >> "$GITHUB_STEP_SUMMARY"
