@@ -3,6 +3,7 @@ name: Timeline CI
 on:
   push:
     branches: [feature/timeline-dev]
+    tags: ['nest/timeline/*']
   pull_request:
     branches: [stagging]
     paths:
@@ -55,3 +56,10 @@ jobs:
 
       - name: Build Timeline image
         run: docker build --build-arg SERVICE=timeline -t nalakarsa-timeline:ci .
+
+  deploy:
+    if: startsWith(github.ref, 'refs/tags/nest/timeline/') && !github.event.deleted
+    needs: test-and-build
+    uses: ./.github/workflows/nest-release.yml
+    with:
+      service: timeline

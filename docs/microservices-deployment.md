@@ -1,5 +1,7 @@
 # Menjalankan Nalakarsa Microservices
 
+Untuk rilis per service di server Nest, ikuti [panduan SSH dan CD Nest](../deploy/nest/README.md).
+
 ## Struktur proyek
 
 | Folder | Isi |
