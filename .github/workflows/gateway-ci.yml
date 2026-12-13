@@ -38,6 +38,22 @@ jobs:
   deploy:
     if: startsWith(github.ref, 'refs/tags/nest/gateway/') && !github.event.deleted
     needs: test-and-build
-    uses: ./.github/workflows/nest-release.yml
-    with:
-      service: gateway
+    runs-on: ubuntu-latest
+    environment: nest-gateway
+    concurrency:
+      group: nest-gateway
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Release exact commit on target
+        env:
+          DEPLOY_HOST: ${{ vars.DEPLOY_HOST }}
+          DEPLOY_PORT: ${{ vars.DEPLOY_PORT }}
+          DEPLOY_USER: ${{ vars.DEPLOY_USER }}
+          DEPLOY_DIR: ${{ vars.DEPLOY_DIR }}
+          DEPLOY_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+        run: bash .github/scripts/nest-release.sh
