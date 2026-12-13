@@ -3,6 +3,7 @@ name: Gateway CI
 on:
   push:
     branches: [feature/gateway-dev]
+    tags: ['nest/gateway/*']
 
   pull_request:
     branches: [stagging]
@@ -33,3 +34,10 @@ jobs:
 
       - name: Build Gateway image
         run: docker build --build-arg SERVICE=gateway -t nalakarsa-gateway:ci .
+
+  deploy:
+    if: startsWith(github.ref, 'refs/tags/nest/gateway/') && !github.event.deleted
+    needs: test-and-build
+    uses: ./.github/workflows/nest-release.yml
+    with:
+      service: gateway

@@ -3,6 +3,7 @@ name: Identity CI
 on:
   push:
     branches: [feature/identity-dev]
+    tags: ['nest/identity/*']
   pull_request:
     branches: [stagging]
     paths:
@@ -53,3 +54,10 @@ jobs:
 
       - name: Build Identity image
         run: docker build --build-arg SERVICE=identity -t nalakarsa-identity:ci .
+
+  deploy:
+    if: startsWith(github.ref, 'refs/tags/nest/identity/') && !github.event.deleted
+    needs: test-and-build
+    uses: ./.github/workflows/nest-release.yml
+    with:
+      service: identity

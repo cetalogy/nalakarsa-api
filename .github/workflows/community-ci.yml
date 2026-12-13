@@ -3,6 +3,7 @@ name: Community CI
 on:
   push:
     branches: [feature/community-dev]
+    tags: ['nest/community/*']
   pull_request:
     branches: [stagging]
     paths:
@@ -56,3 +57,10 @@ jobs:
 
       - name: Build Community image
         run: docker build --build-arg SERVICE=community -t nalakarsa-community:ci .
+
+  deploy:
+    if: startsWith(github.ref, 'refs/tags/nest/community/') && !github.event.deleted
+    needs: test-and-build
+    uses: ./.github/workflows/nest-release.yml
+    with:
+      service: community
