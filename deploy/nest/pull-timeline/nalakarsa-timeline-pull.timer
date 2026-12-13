@@ -1,0 +1,10 @@
+[Unit]
+Description=Poll GitHub for tested Timeline releases
+
+[Timer]
+OnActiveSec=30s
+OnUnitInactiveSec=5min
+Unit=nalakarsa-timeline-pull.service
+
+[Install]
+WantedBy=timers.target
