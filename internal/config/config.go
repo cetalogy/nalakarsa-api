@@ -10,6 +10,7 @@ import (
 )
 
 type Config struct {
+	RequireEmptyDB           bool
 	Port                     string
 	Env                      string
 	DBHost                   string

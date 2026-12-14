@@ -32,6 +32,7 @@ func InitDB(cfg *config.Config) (*gorm.DB, error) {
 	dbLogger := logger.New(
 		log.New(os.Stdout, "", 0),
 		logger.Config{
+			ParameterizedQueries:      true,
 			SlowThreshold:             200 * time.Millisecond,
 			LogLevel:                  logger.Warn,
 			IgnoreRecordNotFoundError: true,
@@ -43,6 +44,7 @@ func InitDB(cfg *config.Config) (*gorm.DB, error) {
 		dbLogger = logger.New(
 			log.New(os.Stdout, "", 0),
 			logger.Config{
+				ParameterizedQueries:      true,
 				SlowThreshold:             200 * time.Millisecond,
 				LogLevel:                  logger.Warn,
 				IgnoreRecordNotFoundError: true,
@@ -97,56 +99,62 @@ func InitDB(cfg *config.Config) (*gorm.DB, error) {
 	sqlDB.SetConnMaxLifetime(time.Hour)
 
 	log.Println("Database connection successfully established.")
+	if !cfg.DBAutoMigrate {
+		return db, nil
+	}
+	if cfg.RequireEmptyDB {
+		var occupied bool
+		if err := db.Raw("SELECT EXISTS (SELECT FROM pg_tables WHERE schemaname = 'public')").Scan(&occupied).Error; err != nil || occupied {
+			return nil, fmt.Errorf("bootstrap requires an empty public schema")
+		}
+	}
 	if err := db.Exec("CREATE EXTENSION IF NOT EXISTS \"uuid-ossp\"").Error; err != nil {
 		return nil, fmt.Errorf("failed to enable uuid-ossp extension: %w", err)
 	}
-	if cfg.DBAutoMigrate {
-		log.Println("Running database migrations...")
-		err = db.AutoMigrate(
-			&model.User{},
-			&model.Topic{},
-			&model.UserTopic{},
-			&model.UserFollower{},
-			&model.Institution{},
-			&model.Organization{},
-			&model.Expertise{},
-			&model.Skill{},
-			&model.UserSkill{},
-			&model.Industry{},
-			&model.KnowledgeField{},
+	log.Println("Running database migrations...")
+	err = db.AutoMigrate(
+		&model.User{},
+		&model.Topic{},
+		&model.UserTopic{},
+		&model.UserFollower{},
+		&model.Institution{},
+		&model.Organization{},
+		&model.Expertise{},
+		&model.Skill{},
+		&model.UserSkill{},
+		&model.Industry{},
+		&model.KnowledgeField{},
 
-			&model.RefreshToken{},
-			&model.Discussion{},
-			&model.DiscussionReply{},
-			&model.DiscussionVote{},
-			&model.Connection{},
-			&model.Project{},
-			&model.ProjectMember{},
-			&model.ProjectApplication{},
-			&model.ProjectMilestone{},
-			&model.CollaborationRequest{},
-			&model.Conversation{},
-			&model.ConversationMember{},
-			&model.Message{},
-			&model.GroupChat{},
-			&model.GroupChatMember{},
-			&model.GroupMessage{},
-			&model.Notification{},
-			&model.HomepageHero{},
-			&model.HomepageSection{},
-			&model.HomepageTestimonial{},
-			&model.Publication{},
-			&model.PublicationCollaborator{},
-			&model.PublicationSave{},
-		)
+		&model.RefreshToken{},
+		&model.Discussion{},
+		&model.DiscussionReply{},
+		&model.DiscussionVote{},
+		&model.Connection{},
+		&model.Project{},
+		&model.ProjectMember{},
+		&model.ProjectApplication{},
+		&model.ProjectMilestone{},
+		&model.CollaborationRequest{},
+		&model.Conversation{},
+		&model.ConversationMember{},
+		&model.Message{},
+		&model.GroupChat{},
+		&model.GroupChatMember{},
+		&model.GroupMessage{},
+		&model.Notification{},
+		&model.HomepageHero{},
+		&model.HomepageSection{},
+		&model.HomepageTestimonial{},
+		&model.Publication{},
+		&model.PublicationCollaborator{},
+		&model.PublicationSave{},
+	)
 
-		if err != nil {
-			return nil, fmt.Errorf("failed to migrate database: %w", err)
-		}
-		log.Println("Database migration completed successfully.")
-	} else {
-		log.Println("Database auto-migration is disabled (DB_AUTO_MIGRATE=false).")
+	if err != nil {
+		return nil, fmt.Errorf("failed to migrate database: %w", err)
 	}
+	log.Println("Database migration completed successfully.")
+
 	latestSchemaStatements := []string{
 		`DROP INDEX IF EXISTS uni_expertises_name`,
 		`DROP INDEX IF EXISTS idx_expertises_name`,

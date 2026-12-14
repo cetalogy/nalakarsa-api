@@ -1,0 +1,10 @@
+[Unit]
+Description=Check for tested Nalakarsa staging releases
+
+[Timer]
+OnActiveSec=30s
+OnUnitInactiveSec=5min
+Unit=nalakarsa-monolith.service
+
+[Install]
+WantedBy=timers.target

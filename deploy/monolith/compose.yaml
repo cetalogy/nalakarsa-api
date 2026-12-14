@@ -1,0 +1,26 @@
+services:
+  api:
+    image: nalakarsa-monolith:${REV:?required}
+    restart: unless-stopped
+    env_file: service.env
+    environment:
+      DB_AUTO_MIGRATE: "false"
+      PORT: "8080"
+    ports:
+      - "127.0.0.1:18081:8080"
+    networks: [default, db]
+    security_opt: [no-new-privileges:true]
+    cap_drop: [ALL]
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8080/healthz"]
+      interval: 5s
+      timeout: 3s
+      retries: 8
+    logging:
+      options:
+        max-size: "10m"
+        max-file: "3"
+networks:
+  db:
+    external: true
+    name: nalakarsa-db

@@ -19,6 +19,7 @@ type TokenPayload struct {
 	Token     string
 	ExpiresAt time.Time
 }
+
 func GenerateAccessToken(userID uuid.UUID, email, role, secret string, expirationSeconds int) (*TokenPayload, error) {
 	expiresAt := time.Now().Add(time.Duration(expirationSeconds) * time.Second)
 	claims := &JWTClaims{
@@ -46,6 +47,7 @@ func GenerateAccessToken(userID uuid.UUID, email, role, secret string, expiratio
 func GenerateRefreshToken(userID uuid.UUID, secret string, expirationSeconds int) (*TokenPayload, error) {
 	expiresAt := time.Now().Add(time.Duration(expirationSeconds) * time.Second)
 	claims := &jwt.RegisteredClaims{
+		ID:        uuid.NewString(),
 		Subject:   userID.String(),
 		ExpiresAt: jwt.NewNumericDate(expiresAt),
 		IssuedAt:  jwt.NewNumericDate(time.Now()),

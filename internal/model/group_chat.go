@@ -16,7 +16,7 @@ type GroupChat struct {
 	LastMessage     *string           `gorm:"type:text"`
 	LastMessageTime *time.Time        `gorm:"type:timestamptz"`
 	CreatedAt       time.Time         `gorm:"not null;default:CURRENT_TIMESTAMP"`
-	Topic           *Discussion       `gorm:"foreignKey:TopicID;constraint:OnDelete:SET NULL"`
+	Topic           *Discussion       `gorm:"belongsTo:Discussion;foreignKey:TopicID;references:ID;constraint:OnDelete:SET NULL"`
 	Project         *Project          `gorm:"foreignKey:ProjectID;constraint:OnDelete:SET NULL"`
 	Members         []GroupChatMember `gorm:"foreignKey:GroupChatID;constraint:OnDelete:CASCADE"`
 	Messages        []GroupMessage    `gorm:"foreignKey:GroupChatID;constraint:OnDelete:CASCADE"`

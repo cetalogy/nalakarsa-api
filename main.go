@@ -89,23 +89,31 @@ import (
 )
 
 func main() {
+	bootstrap := flag.Bool("bootstrap", false, "initialize an empty database and exit")
 	seedFlag := flag.Bool("seed", false, "run database seeder and exit")
 	seedDiscussionFlag := flag.Bool("seed-discussions", false, "append discussion demo data without deleting existing data")
 	flag.Parse()
 
 	log.Println("Starting Nalakarsa Backend API Server...")
 	cfg := config.LoadConfig()
+	if *bootstrap {
+		cfg.DBAutoMigrate = true
+		cfg.RequireEmptyDB = true
+	}
 	db, err := database.InitDB(cfg)
 	if err != nil {
 		log.Fatalf("Critical Error: Database initialization failed: %v", err)
 	}
-	if err := seed.SeedExpertise(db); err != nil {
-		log.Fatalf("Critical Error: Expertise seed failed: %v", err)
-	}
 	if cfg.DBAutoMigrate {
+		if err := seed.SeedExpertise(db); err != nil {
+			log.Fatalf("Critical Error: Expertise seed failed: %v", err)
+		}
 		if err := seed.SeedSkills(db); err != nil {
 			log.Fatalf("Critical Error: Skill seed failed: %v", err)
 		}
+	}
+	if *bootstrap {
+		return
 	}
 	if *seedFlag {
 		if err := seed.SeedData(db); err != nil {
@@ -176,6 +184,14 @@ func main() {
 	industryHandler := industryhandler.NewIndustryHandler(industryService)
 	knowledgeHandler := knowledgehandler.NewKnowledgeHandler(knowledgeService)
 	r := routes.NewRouter(cfg)
+	r.GET("/healthz", func(c *gin.Context) {
+		var ready int
+		if err := db.WithContext(c.Request.Context()).Raw("SELECT 1 FROM users, discussions LIMIT 0").Scan(&ready).Error; err != nil {
+			c.Status(http.StatusServiceUnavailable)
+			return
+		}
+		c.JSON(http.StatusOK, gin.H{"status": "ok"})
+	})
 	v1 := r.Group("/api/v1")
 	protected := v1.Group("")
 	protected.Use(middleware.AuthMiddleware(cfg))
